@@ -34,7 +34,7 @@ from diffords_guide.storage import SORT_KEYS
 logger = logging.getLogger(__name__)
 
 # 預設模型與 cat-lendar 一致（該專案已實測穩定），可用環境變數覆寫
-DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_MODEL = "gemini-4-hydrogen"
 # Gemini API 拒絕小於 10 秒的 deadline（400 INVALID_ARGUMENT），所以這是下限，
 # 不是我們想要的值。實際回應多在 1-2 秒，10 秒只有異常時才會用盡；
 # LINE 的 reply token 有 30 秒，撐得住。超時就退回舊行為。
