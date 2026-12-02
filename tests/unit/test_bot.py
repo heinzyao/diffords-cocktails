@@ -417,6 +417,28 @@ def test_semantic_query_falls_back_when_index_missing(tmp_path):
     assert "無法識別此指令" in result
 
 
+def test_semantic_query_with_filters_falls_back_to_list_when_index_missing(tmp_path):
+    """同時抽出結構化條件與風味描述，若語意索引未就緒，應降級回結構化篩選清單。"""
+    from diffords_guide.storage import DiffordsStorage
+
+    db = tmp_path / "t.db"
+    with DiffordsStorage(str(db)) as st:
+        st.save_cocktail({
+            "name": "Negroni",
+            "url": "https://www.diffordsguide.com/cocktails/recipe/1/negroni",
+            "rating_value": 4.8,
+            "ingredients_generic": [{"sort_order": 1, "item": "gin", "amount": "30 ml"}],
+        })
+
+    parsed = {"ingredient": "gin", "semantic_query": "苦苦的", "limit": 5}
+    with patch("diffords_guide.nlp.parse_query", return_value=parsed), \
+         patch("diffords_guide.embeddings.search", return_value=None):
+        result = bot.handle_message("琴酒做的、苦苦的", str(db))
+
+    assert "Negroni" in result
+    assert "無法識別此指令" not in result
+
+
 def test_every_condition_label_renders_its_value():
     """_LIST_LABELS 走 .format(v)，漏掉 {} 的項目會顯示成「甜酸 ≥」這種沒有數值的標籤。"""
     for key, template in bot._LIST_LABELS.items():

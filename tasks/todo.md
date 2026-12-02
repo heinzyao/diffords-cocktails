@@ -1,5 +1,23 @@
 # 待辦
 
+## 完成：ML / NLP / Embedding 檢視與優化（2026-12-02）
+
+- [x] `diffords_guide/embeddings.py`：記憶體向量索引快取（含 `-wal` 指紋）、查詢路徑套用 `GEMINI_TIMEOUT_MS` 且遇 429 快速失敗、`np.argpartition` Top-K、非有限值拒收、BLOB 長度防禦、孤兒向量清理與 `try/finally` 關連線
+- [x] `diffords_guide/nlp.py`：`_clean_number` `math.isfinite` 防護、`sanitize` 丟棄 `min_* > max_*` 矛盾區間、安全解析 `GEMINI_TIMEOUT_MS`
+- [x] `bot.py`：`semantic_query` 與結構化條件並存且語意檢索不可用時，降級回 `fmt_cocktail_list`
+- [x] 單元測試補齊；pytest 150 passed
+- [x] Opus 第二意見審查
+
+### Review
+
+Opus 第二意見（全部採納修正）：
+- 採納：還原 `nlp.py` 意外變更的 `DEFAULT_MODEL`（保持 `gemini-3.8-flash`）。
+- 採納：保留 `tasks/todo.md` 原有紀錄，改於頂部新增段落。
+- 採納：`_normalize()` 遇 NaN/Inf 改為拋出 `ValueError`，由 `embed_texts()` 整批回 `None`，避免寫入零向量或回傳任意 top-N。
+- 採納：移除 `temperature=0.0`，避免 Gemini 3+ 出現重複或品質下降。
+- 採納：`GEMINI_TIMEOUT_MS` 僅套用於線上查詢（`RETRIEVAL_QUERY`），建索引固定使用 60 秒。
+- 採納：快取檔案指紋加入 `-wal` 狀態；移除無效的 `PRAGMA foreign_keys = ON` 與未使用的 `retry_on_rate_limit` 參數。
+
 ## 完成：說明拆成雞尾酒／音樂兩份（2026-10-23）
 
 - [x] `雞尾酒說明`／`cocktail help` 所有人可用；`音樂說明`／`music help` 只在 admin 1:1 解析，其他情況 = unknown

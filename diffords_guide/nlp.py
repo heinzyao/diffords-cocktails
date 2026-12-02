@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 from typing import Any, Optional
 
@@ -154,14 +155,35 @@ def _clean_text(value: Any) -> Optional[str]:
 
 
 def _clean_number(value: Any, low: float, high: float) -> Optional[float]:
-    """數值欄位：可轉為 float 且落在範圍內才保留。
+    """數值欄位：可轉為有限 float 且落在範圍內才保留。
 
     bool 是 int 的子類別，必須先擋掉，否則 True 會變成 1.0。
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     number = float(value)
+    if not math.isfinite(number):
+        return None
     return number if low <= number <= high else None
+
+
+def _resolve_timeout_ms() -> int:
+    """安全解析 GEMINI_TIMEOUT_MS，並保證不低於 Gemini 允許的 10 秒下限。"""
+    raw = os.getenv("GEMINI_TIMEOUT_MS")
+    if raw is None:
+        return DEFAULT_TIMEOUT_MS
+    try:
+        return max(int(raw), DEFAULT_TIMEOUT_MS)
+    except ValueError:
+        logger.warning("GEMINI_TIMEOUT_MS 格式無效（%r），改用預設值 %d ms", raw, DEFAULT_TIMEOUT_MS)
+        return DEFAULT_TIMEOUT_MS
+
+
+_RANGE_PAIRS = (
+    ("min_rating", "max_rating"),
+    ("min_abv", "max_abv"),
+    ("min_sweet_sour", "max_sweet_sour"),
+)
 
 
 def sanitize(data: dict[str, Any]) -> dict[str, Any]:
@@ -194,6 +216,16 @@ def sanitize(data: dict[str, Any]) -> dict[str, Any]:
     for key in ("min_sweet_sour", "max_sweet_sour"):
         if key in out:
             out[key] = int(out[key])
+
+    # 擋掉上下限顛倒的矛盾條件（例如 min_abv=40, max_abv=20），避免必然查到零筆
+    for min_key, max_key in _RANGE_PAIRS:
+        if min_key in out and max_key in out and out[min_key] > out[max_key]:
+            logger.warning(
+                "丟棄矛盾區間：%s=%s > %s=%s",
+                min_key, out[min_key], max_key, out[max_key],
+            )
+            out.pop(min_key)
+            out.pop(max_key)
 
     semantic = _clean_text(data.get("semantic_query"))
     if semantic:
@@ -229,7 +261,7 @@ def parse_query(text: str) -> Optional[dict[str, Any]]:
     from google.genai import types
 
     model = os.getenv("GEMINI_MODEL", DEFAULT_MODEL)
-    timeout_ms = int(os.getenv("GEMINI_TIMEOUT_MS", DEFAULT_TIMEOUT_MS))
+    timeout_ms = _resolve_timeout_ms()
 
     try:
         client = genai.Client(

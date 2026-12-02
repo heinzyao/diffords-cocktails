@@ -839,10 +839,13 @@ def handle_message(
             semantic = nl_args.pop("semantic_query", None)
             if semantic:
                 limit = nl_args.pop("limit", LIST_LIMIT_DEFAULT)
-                # 風味描述交給語意檢索；空字串代表索引沒建好，繼續往下退回舊訊息
+                # 風味描述交給語意檢索；空字串代表索引未就緒或 API 不可用
                 rendered = fmt_semantic_search(db_path, semantic, nl_args, limit)
                 if rendered:
                     return rendered
+                # 若同時抽出了結構化條件（如 ingredient="gin"），優雅降級為一般篩選
+                if nl_args:
+                    return fmt_cocktail_list(db_path, **nl_args, limit=limit)
             elif nl_args:
                 # 不另加開場白 —— fmt_cocktail_list 本來就會列出實際套用的篩選條件，
                 # 使用者從那行就能看出有沒有被理解錯，多一句「幫你找到這些」

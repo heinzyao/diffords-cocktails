@@ -144,3 +144,37 @@ def test_tag_limited_to_known_tags():
     assert nlp._RESPONSE_SCHEMA["properties"]["tag"]["enum"] == list(nlp._KNOWN_TAGS)
     assert nlp.sanitize({"tag": "Sours (citrus)"})["tag"] == "Sours (citrus)"
     assert "tag" not in nlp.sanitize({"tag": "Sour"})
+
+
+def test_sanitize_drops_inverted_ranges():
+    """上下限顛倒（例如 min_abv > max_abv）必然查無結果，應丟棄該組區間但保留其他條件。"""
+    out = nlp.sanitize({
+        "ingredient": "gin",
+        "min_abv": 40,
+        "max_abv": 20,
+        "min_rating": 4.5,
+        "max_rating": 3.0,
+        "min_sweet_sour": 8,
+        "max_sweet_sour": 3,
+    })
+
+    assert out == {"ingredient": "gin"}
+
+
+def test_sanitize_rejects_non_finite_numbers():
+    """NaN 與 Inf 不應進入查詢條件。"""
+    out = nlp.sanitize({"min_rating": float("nan"), "max_abv": float("inf")})
+    assert out == {}
+
+
+def test_parse_query_handles_invalid_timeout_env(monkeypatch):
+    """異常的 GEMINI_TIMEOUT_MS 應回落到預設 10 秒，不該拋出 ValueError。"""
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("GEMINI_TIMEOUT_MS", "not-a-number")
+    genai_mod, _ = _mock_genai(json.dumps({"ingredient": "rum"}))
+
+    with patch("google.genai.Client", genai_mod.Client) as client_cls:
+        out = nlp.parse_query("蘭姆酒調酒")
+
+    assert out == {"ingredient": "rum"}
+    assert client_cls.call_args.kwargs["http_options"].timeout == nlp.DEFAULT_TIMEOUT_MS

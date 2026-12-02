@@ -149,3 +149,97 @@ def test_search_orders_by_similarity(db):
 
     scores = [r["score"] for r in results]
     assert scores == sorted(scores, reverse=True)
+
+
+def test_normalize_rejects_non_finite_values():
+    """NaN 或 Inf 必須拋出例外，讓 embed_texts 整批回 None 而非寫入或查詢零向量。"""
+    with pytest.raises(ValueError):
+        embeddings._normalize([float("nan"), 1.0, float("inf")])
+
+
+def test_embed_texts_returns_none_on_non_finite_vector(monkeypatch):
+    """API 回傳含 NaN 的向量時應回 None，避免污染索引或回傳任意結果。"""
+    from unittest.mock import MagicMock
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    client = MagicMock()
+    client.models.embed_content.return_value = MagicMock(
+        embeddings=[MagicMock(values=[float("nan"), 0.5])]
+    )
+
+    with patch("google.genai.Client", return_value=client):
+        assert embeddings.embed_texts(["smoky"], task_type="RETRIEVAL_QUERY") is None
+
+
+def test_load_index_skips_corrupted_blob(db):
+    """單筆 BLOB 長度損毀不該導致整個 reshape 崩潰。"""
+    with patch.object(embeddings, "embed_texts", side_effect=lambda t, **k: _fake_vectors(len(t))):
+        embeddings.build_index(db)
+
+    conn = sqlite3.connect(db)
+    with conn:
+        conn.execute("UPDATE cocktail_embeddings SET vector = ? WHERE cocktail_id = 2", (b"\x00\x01",))
+    ids, matrix = embeddings.load_index(conn)
+    conn.close()
+
+    assert set(ids) == {1, 3}
+    assert matrix.shape == (2, embeddings.DIMS)
+
+
+def test_build_index_removes_orphan_embeddings(db):
+    """酒譜的 review 被清空後，舊向量應一併從索引清除。"""
+    with patch.object(embeddings, "embed_texts", side_effect=lambda t, **k: _fake_vectors(len(t))):
+        embeddings.build_index(db)
+
+        conn = sqlite3.connect(db)
+        with conn:
+            conn.execute("UPDATE cocktails SET review = '' WHERE id = 2")
+        conn.close()
+
+        embeddings.build_index(db)
+
+    conn = sqlite3.connect(db)
+    ids = [r[0] for r in conn.execute("SELECT cocktail_id FROM cocktail_embeddings")]
+    conn.close()
+    assert set(ids) == {1, 3}
+
+
+def test_search_uses_memory_cache_and_invalidates_on_rebuild(db):
+    """重複查詢應命中記憶體快取，避免重讀 SQLite；build_index 後快取應失效。"""
+    embeddings.clear_index_cache()
+    with patch.object(embeddings, "embed_texts", side_effect=lambda t, **k: _fake_vectors(len(t), seed=5)):
+        embeddings.build_index(db)
+        with patch.object(embeddings, "load_index", wraps=embeddings.load_index) as spy:
+            embeddings.search(db, "herbal", limit=2)
+            embeddings.search(db, "citrus", limit=2)
+            assert spy.call_count == 1
+
+            embeddings.build_index(db, rebuild=True)
+            embeddings.search(db, "creamy", limit=2)
+            assert spy.call_count == 2
+
+
+def test_search_non_positive_limit_short_circuits(db):
+    """limit <= 0 應直接回空清單且不打 API。"""
+    with patch.object(embeddings, "embed_texts") as embed:
+        assert embeddings.search(db, "herbal", limit=0) == []
+        embed.assert_not_called()
+
+
+def test_embed_texts_query_fails_fast_on_429(monkeypatch):
+    """線上查詢（RETRIEVAL_QUERY）遇 429 應立即退回，不該 sleep 21 秒卡死 LINE reply。"""
+    from unittest.mock import MagicMock
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    client = MagicMock()
+    client.models.embed_content.side_effect = RuntimeError("429 RESOURCE_EXHAUSTED")
+
+    with patch("google.genai.Client", return_value=client) as client_cls, \
+         patch("diffords_guide.embeddings.time.sleep") as sleep_mock:
+        result = embeddings.embed_texts(["smoky"], task_type="RETRIEVAL_QUERY")
+
+    assert result is None
+    assert client.models.embed_content.call_count == 1
+    sleep_mock.assert_not_called()
+    # 確認有傳入 http_options.timeout
+    assert client_cls.call_args.kwargs["http_options"].timeout >= 10_000
